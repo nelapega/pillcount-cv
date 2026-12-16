@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-def hitung_pil(image_path, output_dir="output", dist_ratio=0.52):
+def hitung_pil(image_path, output_dir="output", dist_ratio=0.35):
     os.makedirs(output_dir, exist_ok=True)
     nama_file = os.path.splitext(os.path.basename(image_path))[0]
 
@@ -35,12 +35,18 @@ def hitung_pil(image_path, output_dir="output", dist_ratio=0.52):
     # Area latar belakang pasti (sure background)
     sure_bg = cv2.dilate(clean_mask, kernel, iterations=3)
 
-    # 3. Distance Transform untuk mencari titik pusat tiap pil
+    # 3. Distance Transform + Deteksi Puncak Lokal (Local Maxima)
     dist_transform = cv2.distanceTransform(clean_mask, cv2.DIST_L2, 5)
-    _, sure_fg = cv2.threshold(
-        dist_transform, dist_ratio * dist_transform.max(), 255, 0
+
+    # Cari puncak lokal agar pil yang sedikit beririsan tetap terpisah
+    peak_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45))
+    local_max = dist_transform == cv2.dilate(dist_transform, peak_kernel)
+    sure_fg = (
+        np.uint8(local_max & (dist_transform > dist_ratio * dist_transform.max()))
+        * 255
     )
-    sure_fg = np.uint8(sure_fg)
+    # Gabungkan piksel kembar yang berdempetan tepat di titik pusat
+    sure_fg = cv2.dilate(sure_fg, np.ones((5, 5), np.uint8), iterations=1)
 
     # Visualisasi heatmap Distance Transform (untuk bahan laporan/demo)
     dist_vis = cv2.normalize(
