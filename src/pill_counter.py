@@ -3,7 +3,53 @@ import cv2
 import numpy as np
 
 
-def hitung_pil(image_path, output_dir="output", dist_ratio=0.35):
+def gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.78):
+    """
+    Menggabungkan dua titik puncak yang berada pada satu punggungan (medial axis)
+    pil lonjong/kaplet agar tidak terdeteksi ganda, sambil tetap mempertahankan
+    pemisahan pada pil yang benar-benar bersinggungan.
+    """
+    num_labels, _, _, centroids = cv2.connectedComponentsWithStats(sure_fg)
+    if num_labels <= 2:
+        return sure_fg
+
+    peaks = []
+    for i in range(1, num_labels):
+        cx, cy = int(round(centroids[i][0])), int(round(centroids[i][1]))
+        cx = int(np.clip(cx, 0, dist_transform.shape[1] - 1))
+        cy = int(np.clip(cy, 0, dist_transform.shape[0] - 1))
+        val = float(dist_transform[cy, cx])
+        peaks.append((cx, cy, val))
+
+    merged_fg = sure_fg.copy()
+
+    for i in range(len(peaks)):
+        for j in range(i + 1, len(peaks)):
+            x1, y1, v1 = peaks[i]
+            x2, y2, v2 = peaks[j]
+
+            jarak = np.hypot(x2 - x1, y2 - y1)
+            max_r = max(v1, v2)
+            min_r = min(v1, v2)
+
+            if jarak == 0 or jarak > 2.6 * max_r:
+                continue
+
+            # Ambil sampel titik di sepanjang garis penghubung dua puncak
+            num_samples = max(int(jarak), 10)
+            xs = np.linspace(x1, x2, num_samples).astype(int)
+            ys = np.linspace(y1, y2, num_samples).astype(int)
+            profil_jarak = dist_transform[ys, xs]
+
+            # Jika elevasi tidak turun drastis (tidak ada lembah batas),
+            # gabungkan kedua puncak menjadi satu marker garis
+            if np.min(profil_jarak) >= ridge_ratio * min_r:
+                cv2.line(merged_fg, (x1, y1), (x2, y2), 255, thickness=3)
+
+    return merged_fg
+
+
+def hitung_pil(image_path, output_dir="output", dist_ratio=0.30):
     os.makedirs(output_dir, exist_ok=True)
     nama_file = os.path.splitext(os.path.basename(image_path))[0]
 
@@ -20,35 +66,34 @@ def hitung_pil(image_path, output_dir="output", dist_ratio=0.35):
 
     # 2. Pra-pemrosesan (Grayscale, Gaussian Blur, Otsu Thresholding)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (7, 7), 0)
+    blurred = cv2.GaussianBlur(gray, (9, 9), 0)
     _, thresh = cv2.threshold(
         blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
 
     # Operasi morfologi untuk merapikan tepi & garis belahan tengah pil
-    kernel = np.ones((3, 3), np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     opening = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=2)
     clean_mask = cv2.morphologyEx(
         opening, cv2.MORPH_CLOSE, kernel, iterations=2
     )
 
     # Area latar belakang pasti (sure background)
-    sure_bg = cv2.dilate(clean_mask, kernel, iterations=3)
+    sure_bg = cv2.dilate(clean_mask, kernel, iterations=2)
 
-    # 3. Distance Transform + Deteksi Puncak Lokal (Local Maxima)
+    # 3. Distance Transform + Deteksi Puncak Lokal + Penggabungan Pil Lonjong
     dist_transform = cv2.distanceTransform(clean_mask, cv2.DIST_L2, 5)
 
-    # Cari puncak lokal agar pil yang sedikit beririsan tetap terpisah
-    peak_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45))
+    peak_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33))
     local_max = dist_transform == cv2.dilate(dist_transform, peak_kernel)
     sure_fg = (
         np.uint8(local_max & (dist_transform > dist_ratio * dist_transform.max()))
         * 255
     )
-    # Gabungkan piksel kembar yang berdempetan tepat di titik pusat
     sure_fg = cv2.dilate(sure_fg, np.ones((5, 5), np.uint8), iterations=1)
+    sure_fg = gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.78)
 
-    # Visualisasi heatmap Distance Transform (untuk bahan laporan/demo)
+    # Visualisasi heatmap Distance Transform
     dist_vis = cv2.normalize(
         dist_transform, None, 0, 255, cv2.NORM_MINMAX
     ).astype(np.uint8)
