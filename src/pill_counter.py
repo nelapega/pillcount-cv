@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-def gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.78):
+def gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.85):
     """
     Menggabungkan dua titik puncak yang berada pada satu punggungan (medial axis)
     pil lonjong/kaplet agar tidak terdeteksi ganda, sambil tetap mempertahankan
@@ -32,7 +32,7 @@ def gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.78):
             max_r = max(v1, v2)
             min_r = min(v1, v2)
 
-            if jarak == 0 or jarak > 2.6 * max_r:
+            if jarak == 0 or jarak > 2.5 * max_r:
                 continue
 
             # Ambil sampel titik di sepanjang garis penghubung dua puncak
@@ -41,15 +41,14 @@ def gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.78):
             ys = np.linspace(y1, y2, num_samples).astype(int)
             profil_jarak = dist_transform[ys, xs]
 
-            # Jika elevasi tidak turun drastis (tidak ada lembah batas),
-            # gabungkan kedua puncak menjadi satu marker garis
+            # Hanya gabungkan jika punggungan benar-benar datar (satu kaplet utuh)
             if np.min(profil_jarak) >= ridge_ratio * min_r:
                 cv2.line(merged_fg, (x1, y1), (x2, y2), 255, thickness=3)
 
     return merged_fg
 
 
-def hitung_pil(image_path, output_dir="output", dist_ratio=0.30):
+def hitung_pil(image_path, output_dir="output", dist_ratio=0.25, min_area=180):
     os.makedirs(output_dir, exist_ok=True)
     nama_file = os.path.splitext(os.path.basename(image_path))[0]
 
@@ -64,34 +63,35 @@ def hitung_pil(image_path, output_dir="output", dist_ratio=0.30):
     resized = cv2.resize(img, dim, interpolation=cv2.INTER_AREA)
     hasil = resized.copy()
 
-    # 2. Pra-pemrosesan (Grayscale, Gaussian Blur, Otsu Thresholding)
+    # 2. Pra-pemrosesan (Grayscale, Gaussian Blur ringan, Otsu Thresholding)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (9, 9), 0)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     _, thresh = cv2.threshold(
         blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
 
-    # Operasi morfologi untuk merapikan tepi & garis belahan tengah pil
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    opening = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=2)
+    # Morfologi terukur: bersihkan garis belahan pil tanpa menutup celah antar-pil
+    kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    opening = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel_open, iterations=2)
     clean_mask = cv2.morphologyEx(
-        opening, cv2.MORPH_CLOSE, kernel, iterations=2
+        opening, cv2.MORPH_CLOSE, kernel_close, iterations=1
     )
 
     # Area latar belakang pasti (sure background)
-    sure_bg = cv2.dilate(clean_mask, kernel, iterations=2)
+    sure_bg = cv2.dilate(clean_mask, kernel_open, iterations=2)
 
     # 3. Distance Transform + Deteksi Puncak Lokal + Penggabungan Pil Lonjong
     dist_transform = cv2.distanceTransform(clean_mask, cv2.DIST_L2, 5)
 
-    peak_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33))
+    peak_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
     local_max = dist_transform == cv2.dilate(dist_transform, peak_kernel)
     sure_fg = (
         np.uint8(local_max & (dist_transform > dist_ratio * dist_transform.max()))
         * 255
     )
     sure_fg = cv2.dilate(sure_fg, np.ones((5, 5), np.uint8), iterations=1)
-    sure_fg = gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.78)
+    sure_fg = gabungkan_puncak_lonjong(sure_fg, dist_transform, ridge_ratio=0.85)
 
     # Visualisasi heatmap Distance Transform
     dist_vis = cv2.normalize(
@@ -119,7 +119,7 @@ def hitung_pil(image_path, output_dir="output", dist_ratio=0.30):
 
         # Filter noise kecil jika ada
         area = cv2.countNonZero(mask_objek)
-        if area < 300:
+        if area < min_area:
             continue
 
         jumlah_pil += 1
